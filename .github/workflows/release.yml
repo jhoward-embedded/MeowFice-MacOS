@@ -1,0 +1,117 @@
+name: Release (macOS)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }}
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: arm64
+          - target: x86_64-apple-darwin
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Cache cargo-bundle
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-bundle
+          key: cargo-bundle-${{ runner.os }}-0.10.0
+
+      - name: Install cargo-bundle
+        run: command -v cargo-bundle >/dev/null || cargo install cargo-bundle --version 0.10.0 --locked
+
+      - name: Build .app bundle
+        run: cargo bundle --release --target ${{ matrix.target }}
+
+      - name: Package DMG
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+
+          APP="target/${TARGET}/release/bundle/osx/MeowFice.app"
+          test -d "$APP"
+
+          # Ad-hoc sign so the arm64 binary runs. Still not notarized: Gatekeeper
+          # will warn on first open until the user allows it.
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="${VERSION}-dev-${GITHUB_SHA::7}"
+          fi
+
+          STAGE="dmg-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp -R "$APP" "$STAGE/"
+          ln -s /Applications "$STAGE/Applications"
+
+          DMG="MeowFice-${VERSION}-${ARCH}.dmg"
+          hdiutil create -volname "MeowFice" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+          shasum -a 256 "$DMG" > "${DMG}.sha256"
+          echo "DMG=${DMG}" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MeowFice-${{ matrix.arch }}
+          path: |
+            MeowFice-*.dmg
+            MeowFice-*.dmg.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          body: |
+            macOS builds of MeowFice.
+
+            - `arm64` — Apple Silicon
+            - `x86_64` — Intel
+
+            The app is ad-hoc signed, not notarized. If macOS blocks it, right-click the app and choose **Open**, or run:
+
+            ```sh
+            xattr -dr com.apple.quarantine /Applications/MeowFice.app
+            ```

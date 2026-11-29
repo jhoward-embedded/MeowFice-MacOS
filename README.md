@@ -34,6 +34,19 @@ open target/release/bundle/osx/MeowFice.app
 
 If macOS blocks the downloaded/built app, run `xattr -dr com.apple.quarantine MeowFice.app` or right-click → Open. Code signing/notarization is not configured here.
 
+## Releases
+
+`.github/workflows/release.yml` builds both macOS architectures and attaches DMGs to a GitHub release when a `v*` tag is pushed:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+To build without publishing, run **Release (macOS)** from the Actions tab; the DMGs are uploaded as workflow artifacts. `.github/workflows/ci.yml` builds and tests on every push to `master`/`main` and on pull requests.
+
+The release app is ad-hoc signed, not notarized. Users may need to right-click → Open or clear the quarantine flag once.
+
 ## Use
 
 1. Click **Open project folder** and pick the project the office should work on.
